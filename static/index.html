@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>存储复制环网演练</title>
+<title>存储复制环网演练（双组）</title>
 <style>
   :root {
     --bg: #0f1720;
@@ -17,6 +17,7 @@
     --warn: #e0a04a;
     --bad: #e06a6a;
     --slot: #263a4a;
+    --hold: #c98ce0;
   }
   * { box-sizing: border-box; }
   body {
@@ -24,13 +25,13 @@
     font: 14px/1.55 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
   header {
-    padding: 18px 24px 12px; border-bottom: 1px solid var(--line);
-    display: flex; flex-wrap: wrap; gap: 16px; align-items: baseline;
+    padding: 16px 24px 12px; border-bottom: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; gap: 14px; align-items: baseline;
   }
   header h1 { font-size: 20px; margin: 0; font-weight: 600; }
   header .sub { color: var(--muted); font-size: 12px; }
-  .tickbox { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--accent2); }
-  .tickbox b { font-size: 22px; }
+  .shared { margin-left: auto; font-size: 12px; color: var(--muted); text-align: right; }
+  .shared b { color: var(--accent2); font-variant-numeric: tabular-nums; }
   main { padding: 18px 24px 60px; display: grid; gap: 18px; }
   .grid { display: grid; gap: 18px; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
   @media (max-width: 1050px) { .grid { grid-template-columns: 1fr; } }
@@ -46,15 +47,29 @@
     border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px;
   }
   input[type=number] { width: 54px; }
-  input.body { flex: 1 1 180px; }
+  input.body { flex: 1 1 160px; }
   button { cursor: pointer; }
   button:hover { border-color: var(--accent2); }
   button.primary { background: #1f5f4c; border-color: #2f7d64; }
   button.step { background: #24466b; border-color: #35618f; }
+  button.hold { background: #4a2f5c; border-color: #6f4787; }
+  button.release { background: #5c3a1f; border-color: #8a5a2f; }
   button:disabled { opacity: .45; cursor: not-allowed; }
   .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .err { color: var(--bad); min-height: 18px; font-size: 12.5px; }
+  .ok { color: var(--accent); }
 
-  .ringwrap { position: relative; height: 310px; }
+  /* group tabs */
+  .tabs { display: flex; gap: 8px; }
+  .tab {
+    padding: 8px 22px; border-radius: 8px 8px 0 0; border: 1px solid var(--line);
+    background: var(--panel2); cursor: pointer; font-weight: 600;
+  }
+  .tab.active { background: #23415a; border-color: var(--accent2); color: #dcecff; }
+  .tab .mini { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
+  .tab .held-dot { color: var(--hold); }
+
+  .ringwrap { position: relative; height: 300px; }
   svg.ring { width: 100%; height: 100%; }
   .swbox { fill: #1b2a38; stroke: #3b566c; stroke-width: 1.5; rx: 10; }
   .swbox.active { stroke: var(--accent); }
@@ -62,14 +77,6 @@
   .swmeta { fill: var(--muted); font-size: 11px; text-anchor: middle; }
   .linkline { stroke: #3b566c; stroke-width: 2; fill: none; }
   .arrowhead { fill: #3b566c; }
-  .slotrow { display: flex; gap: 4px; justify-content: center; margin-top: 4px; }
-  .slot {
-    width: 15px; height: 15px; border-radius: 3px; background: var(--slot);
-    border: 1px solid #35506a; position: relative;
-  }
-  .slot.hop1 { background: var(--warn); border-color: #f0bd74; }
-  .slot.hop0 { background: var(--accent2); border-color: #8fc1ff; }
-  .slot.reserved { box-shadow: 0 0 0 2px #d9e8ff inset; }
 
   .swcard { display: grid; gap: 8px; }
   .swcard .name { font-weight: 600; }
@@ -89,7 +96,7 @@
   tr.k-deliver td.kind { color: var(--accent); }
   tr.k-hop td.kind { color: var(--accent2); }
   tr.k-admit td.kind { color: var(--muted); }
-  .scroll { max-height: 360px; overflow: auto; }
+  .scroll { max-height: 340px; overflow: auto; }
   .pill {
     display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11.5px;
     border: 1px solid var(--line); color: var(--muted);
@@ -97,32 +104,50 @@
   .pill.ok { color: #8fe0c2; border-color: #2f7d64; }
   .pill.warn { color: #f0c684; border-color: #8a6325; }
   .pill.bad { color: #f2a1a1; border-color: #8a3a3a; }
+  .pill.hold { color: #e3bff2; border-color: #6f4787; }
+  .pill.info { color: #a9c9ee; border-color: #35618f; }
   .kv { color: var(--muted); font-size: 12px; }
   .kv b { color: var(--text); font-weight: 600; }
   .delivered-list span { display: inline-block; margin: 2px 6px 2px 0; }
-  .err { color: var(--bad); min-height: 18px; font-size: 12.5px; }
   .flexbetween { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .legend { display: flex; gap: 14px; color: var(--muted); font-size: 11.5px; margin-top: 6px; flex-wrap: wrap; }
   .dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; margin-right: 4px; }
   code { color: #b9d7ea; }
+  .spin {
+    display: inline-block; width: 12px; height: 12px; border: 2px solid var(--hold);
+    border-top-color: transparent; border-radius: 50%; animation: rot 0.9s linear infinite;
+    vertical-align: -2px; margin-right: 5px;
+  }
+  @keyframes rot { to { transform: rotate(360deg); } }
+  .holdbanner {
+    margin-top: 10px; padding: 9px 12px; border-radius: 8px; font-size: 12.5px;
+    background: #2c2136; border: 1px solid #6f4787; color: #e3bff2;
+  }
 </style>
 </head>
 <body>
 <header>
-  <h1>存储复制环网演练</h1>
-  <span class="sub">sw-a → sw-b → sw-c → sw-a ・ 每帧两跳 ・ 本地 UDP 实发</span>
-  <div class="tickbox">拍 <b id="tick">0</b> <span id="statusPill" class="pill">未开始</span></div>
+  <h1>存储复制环网演练（双组）</h1>
+  <span class="sub">sw-a → sw-b → sw-c → sw-a ・ 每帧两跳 ・ 两组共用 3 个本地 UDP 套接字 ・ 每跳实收后才推进</span>
+  <div class="shared">
+    共享 UDP 端口（每交换机一个，重置不变）<br><b id="sharedPorts">-</b>
+  </div>
 </header>
 
 <main>
+  <div class="tabs">
+    <div class="tab active" id="tab0" data-group="0">演练组 0<span class="mini" id="mini0">加载中…</span></div>
+    <div class="tab" id="tab1" data-group="1">演练组 1<span class="mini" id="mini1">加载中…</span></div>
+  </div>
+
   <section class="panel">
     <div class="row">
-      <span class="kv">队列位：</span>
+      <span class="kv">出口容量：</span>
       <label>sw-a <input id="cap0" type="number" min="1" max="4" value="2"></label>
       <label>sw-b <input id="cap1" type="number" min="1" max="4" value="2"></label>
       <label>sw-c <input id="cap2" type="number" min="1" max="4" value="2"></label>
-      <button id="btnReset">初始化 / 重装样例</button>
-      <button id="btnSample" class="primary">跑内置样例（每台 3 帧）</button>
+      <button id="btnReset">初始化 / 重置本组（样例）</button>
+      <button id="btnSample" class="primary">跑内置样例（8 拍自测）</button>
       <button id="btnDrain">连续推进到收齐</button>
     </div>
     <div class="row" style="margin-top:10px">
@@ -133,22 +158,25 @@
           <option value="2">sw-c</option>
         </select>
       </label>
-      <input id="fid" placeholder="帧编号（可留空自动生成）" style="width:200px">
+      <input id="fid" placeholder="帧编号（可留空；两组可同号）" style="width:210px">
       <input id="fbody" class="body" placeholder="帧正文">
       <button id="btnSubmit">提交帧</button>
       <button id="btnStep" class="step">单步推进一拍</button>
+      <button id="btnHold" class="hold">扣拍下一跳数据报</button>
+      <button id="btnRelease" class="release" disabled>放行实发</button>
     </div>
+    <div id="holdBanner" class="holdbanner" style="display:none"></div>
     <div id="err" class="err"></div>
     <div class="hint">
-      规则：每个出口每拍最多发一帧，一帧每拍最多走一跳，下一跳实收后才前进；已占与已预留的队列位都计入上限；
-      有帧待送时每拍必有帧前进。每个源端在环内最多 1 帧，且仅在本口队列为空时接纳。</div>
+      扣拍：布防后本组下一跳数据报在 <code>sendto</code> 之前被扣住，单步请求会挂起；点「放行实发」才从原交换机端口真正发出并被下一跳实收，本拍只记一跳。
+      扣包期间可单独重置本组再开新场次；之后放行旧包，即使新场次用了相同帧号，旧包也按旧场次丢弃，不推进任何组。另一组全程不受影响。</div>
   </section>
 
   <div class="grid">
     <section class="panel">
       <div class="flexbetween">
-        <h2>环网与出口队列</h2>
-        <span class="pill" id="samplePill">样例：未运行</span>
+        <h2>环网与出口队列（组 <span id="grpLabel">0</span>）</h2>
+        <span class="pill" id="samplePill">队列位 2/2/2</span>
       </div>
       <div class="ringwrap">
         <svg class="ring" viewBox="0 0 620 300" preserveAspectRatio="xMidYMid meet">
@@ -160,7 +188,6 @@
           <path class="linkline" d="M 148 92 C 230 38, 390 38, 472 92" marker-end="url(#ah)"></path>
           <path class="linkline" d="M 500 150 C 500 232, 390 262, 310 262" marker-end="url(#ah)"></path>
           <path class="linkline" d="M 120 150 C 120 232, 230 262, 310 262" marker-end="url(#ah)"></path>
-          <!-- three switch cards -->
           <g id="swg0">
             <rect class="swbox" x="40" y="60" width="160" height="78" rx="10"></rect>
             <text class="swlabel" x="120" y="86">sw-a（源 0）</text>
@@ -185,6 +212,7 @@
         <span><i class="dot" style="background:var(--accent2)"></i>hop 0（待走第一跳）</span>
         <span><i class="dot" style="background:var(--warn)"></i>hop 1（待走第二跳并交付）</span>
         <span><i class="dot" style="background:#d9e8ff"></i>本拍已预留</span>
+        <span><i class="dot" style="background:var(--hold)"></i>暂扣 / 旧包台账见下方</span>
       </div>
       <div id="queueCards" class="swcard" style="margin-top:12px"></div>
     </section>
@@ -197,9 +225,25 @@
           <tbody id="tickEvents"></tbody>
         </table>
       </div>
-      <div class="hint">只显示最近一拍；下方「逐帧全轨迹」保留全部历史。</div>
+      <div class="hint">只显示最近一拍；下方「逐帧全轨迹」保留本组全部历史。</div>
     </section>
   </div>
+
+  <section class="panel">
+    <div class="flexbetween">
+      <h2>暂扣 / 放行台账（组 <span id="grpLabel2">0</span>）</h2>
+      <span class="kv">epoch（场次号，重置即 +1）：<b id="epochBox">-</b></span>
+    </div>
+    <div class="scroll" style="max-height:240px">
+      <table>
+        <thead><tr><th>状态</th><th>帧</th><th>从 → 到</th><th>跳</th><th>场次</th><th>说明</th></tr></thead>
+        <tbody id="holdBody"></tbody>
+      </table>
+    </div>
+    <div class="hint">三种状态：<span class="pill hold">暂扣中</span> 报文尚未离开发送端口；
+      <span class="pill ok">已记实收</span> 放行后下一跳实收、推进一跳；
+      <span class="pill bad">已作为旧包丢弃</span> 重置后放行的旧场次报文，实收但不推进任何组。</div>
+  </section>
 
   <div class="grid">
     <section class="panel">
@@ -207,10 +251,10 @@
         <h2>逐帧全轨迹</h2>
         <div class="row">
           <span class="pill" id="tracePill">0 条</span>
-          <button id="btnTraceFollow">跟随最新</button>
+          <button id="btnTraceFollow">跟随最新：开</button>
         </div>
       </div>
-      <div class="scroll" style="max-height:420px">
+      <div class="scroll" style="max-height:400px">
         <table>
           <thead><tr><th>拍</th><th>动作</th><th>帧</th><th>源</th><th>从 → 到</th><th>跳</th><th>正文</th></tr></thead>
           <tbody id="traceBody"></tbody>
@@ -223,20 +267,21 @@
       <div class="row" style="margin-bottom:10px">
         <span class="kv">已交付 <b id="delivCount">0</b> / 已提交 <b id="subCount">0</b></span>
         <span class="kv">顺序违例 <b id="violCount">0</b></span>
-        <span class="kv">UDP 端口 <b id="ports">-</b></span>
+        <span class="pill" id="statusPill">未开始</span>
       </div>
       <div class="delivered-list" id="deliveredList"></div>
-      <div class="hint" style="margin-top:10px">交付端是源端下游第二个交换机：sw-a 的帧由 sw-c 交付，sw-b 的帧由 sw-a 交付，sw-c 的帧由 sw-b 交付。</div>
+      <div class="hint" style="margin-top:10px">交付端是源端下游第二个交换机：sw-a 的帧由 sw-c 交付，sw-b 的帧由 sw-a 交付，sw-c 的帧由 sw-b 交付。两组帧号可以相同，互不串组。</div>
     </section>
   </div>
 </main>
 
 <script>
 const $ = (id) => document.getElementById(id);
-let followTrace = true;
-let lastState = null;
-
 const SRC = ["sw-a", "sw-b", "sw-c"];
+let activeGroup = 0;
+let followTrace = true;
+let lastState = {0: null, 1: null};
+let tickPending = false;   // a (possibly parked) tick request is in flight
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -248,10 +293,9 @@ async function api(path, opts) {
   if (!res.ok) throw new Error(data.detail || res.statusText);
   return data;
 }
-
+function gpath(p) { return `/api/groups/${activeGroup}${p}`; }
 function clearErr() { $("err").textContent = ""; }
 function showErr(e) { $("err").textContent = String(e.message || e); }
-
 function kindLabel(k) {
   return {admit: "接纳入队", hop: "第一跳实收", deliver: "第二跳交付"}[k] || k;
 }
@@ -269,30 +313,34 @@ function renderEventRows(events) {
     </tr>`).join("");
 }
 
+function statusPill(status, label) {
+  const cls = status === "held" ? "hold" : status === "received" ? "ok" : "bad";
+  return `<span class="pill ${cls}">${esc(label)}</span>`;
+}
+
 function render(state) {
-  lastState = state;
-  $("tick").textContent = state.tick;
+  lastState[activeGroup] = state;
+  $("grpLabel").textContent = activeGroup;
+  $("grpLabel2").textContent = activeGroup;
+  $("epochBox").textContent = state.epoch;
   const done = state.done;
   const st = $("statusPill");
   st.className = "pill " + (done ? (state.delivered_count ? "ok" : "") : "warn");
   st.textContent = done ? (state.delivered_count ? "已收齐" : "空闲") : "进行中";
 
   $("samplePill").textContent = `队列位 ${state.queues.map(q => q.capacity).join("/")}`;
-  $("samplePill").className = "pill";
 
   state.queues.forEach((q, i) => {
-    const used = q.used, cap = q.capacity;
     const meta = $("swmeta" + i), pend = $("swpend" + i), g = $("swg" + i);
     if (!meta) return;
     const last = state.last_report;
     const res = last ? (last.reserved || [])[i] || 0 : 0;
-    meta.textContent = `已占 ${used} / ${cap}${res ? ` ・ 预留 +${res}` : ""}`;
-    const p = state.pending[i];
-    pend.textContent = `源端待发 ${p.count}`;
-    g.querySelector(".swbox").classList.toggle("active", !done && used > 0);
+    meta.textContent = `已占 ${q.used} / ${q.capacity}${res ? ` ・ 预留 +${res}` : ""}`;
+    pend.textContent = `待发 ${state.pending[i].count}`;
+    g.querySelector(".swbox").classList.toggle("active", !done && q.used > 0);
   });
 
-    const cards = state.queues.map((q, i) => {
+  const cards = state.queues.map((q, i) => {
     const last = state.last_report;
     const res = last ? (last.reserved || [])[i] || 0 : 0;
     const frames = q.frames.map((f, idx) => {
@@ -321,7 +369,6 @@ function render(state) {
   $("delivCount").textContent = state.delivered_count;
   $("subCount").textContent = state.submitted_count;
   $("violCount").textContent = (state.order_violations || []).length;
-  $("ports").textContent = (state.udp_ports || []).join(", ") || "未启用";
 
   const trace = state.frame_trace || [];
   $("traceBody").innerHTML = trace.length ? renderEventRows(trace)
@@ -336,15 +383,51 @@ function render(state) {
     `<span class="qframe">${esc(f.id)} <small>${esc(f.source_name)}</small></span>`
   ).join("") || `<span class="kv">尚未交付</span>`;
 
-  $("btnStep").disabled = done && state.submitted_count > 0;
-  $("btnDrain").disabled = done;
+  // ---- hold ledger ----
+  const records = state.held_records || [];
+  $("holdBody").innerHTML = records.length ? records.slice().reverse().map(r => `
+    <tr>
+      <td>${statusPill(r.status, r.status_label)}</td>
+      <td><code>${esc(r.frame.id)}</code></td>
+      <td>${esc(r.from_name)} → ${esc(r.to_name)}</td>
+      <td>${r.hop}</td>
+      <td>${r.epoch}</td>
+      <td class="kv">${esc(r.note || "")}</td>
+    </tr>`).join("")
+    : `<tr><td colspan="6" class="kv">本组暂无暂扣记录</td></tr>`;
+
+  const parked = state.held_parked;
+  const banner = $("holdBanner");
+  if (parked) {
+    banner.style.display = "block";
+    banner.innerHTML = `<span class="spin"></span>数据报 <code>${esc(parked.frame.id)}</code>
+      （${esc(parked.from_name)} → ${esc(parked.to_name)}，第 ${parked.hop} 跳）已扣在原端口，
+      本拍挂起中。点「放行实发」真正发出；也可直接重置本组开新场次。`;
+  } else if (state.holding_armed) {
+    banner.style.display = "block";
+    banner.innerHTML = `已布防：本组下一跳数据报将被扣下（一次性）。`;
+  } else {
+    banner.style.display = "none";
+  }
+  $("btnHold").disabled = !!parked || state.holding_armed || tickPending;
+  $("btnRelease").disabled = !parked;
+  $("btnStep").disabled = (done && state.submitted_count > 0) || tickPending;
+  $("btnDrain").disabled = done || tickPending;
 }
 
-async function refresh() {
+async function refreshGroup(g) {
   try {
-    const state = await api("/api/state");
-    render(state);
-  } catch (e) { showErr(e); }
+    const state = await api(`/api/groups/${g}/state`);
+    if (g === activeGroup) render(state);
+    lastState[g] = state;
+    updateMini(g, state);
+  } catch (e) { /* background poll: ignore transient errors */ }
+}
+
+function updateMini(g, state) {
+  const held = (state.held_records || []).some(r => r.status === "held");
+  $("mini" + g).innerHTML = `拍 ${state.tick} ・ 交付 ${state.delivered_count}/${state.submitted_count}`
+    + (held ? ` ・ <span class="held-dot">●暂扣</span>` : "");
 }
 
 function caps() {
@@ -355,29 +438,33 @@ function caps() {
   });
 }
 
+$("tab0").onclick = $("tab1").onclick = async (ev) => {
+  activeGroup = parseInt(ev.currentTarget.dataset.group, 10);
+  $("tab0").classList.toggle("active", activeGroup === 0);
+  $("tab1").classList.toggle("active", activeGroup === 1);
+  clearErr();
+  await refreshGroup(activeGroup);
+};
+
 $("btnReset").onclick = async () => {
   clearErr();
   try {
-    const state = await api("/api/reset", {
+    const state = await api(gpath("/reset"), {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({queues: caps(), sample: true}),
     });
-    render(state);
+    render(state); updateMini(activeGroup, state);
   } catch (e) { showErr(e); }
 };
 
 $("btnSample").onclick = async () => {
   clearErr();
   try {
-    const out = await api("/api/run-sample?max_ticks=8", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({}),
-    });
-    render(out.state);
+    const out = await api(gpath("/run-sample?max_ticks=8"), {method: "POST"});
+    render(out.state); updateMini(activeGroup, out.state);
     const st = $("statusPill");
     st.className = "pill " + (out.within_8_ticks ? "ok" : "bad");
-    st.textContent = out.within_8_ticks
-      ? `样例 ${out.ticks_used} 拍收齐 9/9`
+    st.textContent = out.within_8_ticks ? `样例 ${out.ticks_used} 拍收齐 9/9`
       : `样例未在 8 拍内收齐（${out.delivered}/9）`;
   } catch (e) { showErr(e); }
 };
@@ -387,10 +474,9 @@ $("btnDrain").onclick = async () => {
   try {
     let guard = 0;
     while (guard++ < 30) {
-      const out = await api("/api/tick?steps=20", {method: "POST"});
-      render(out.state);
-      if (out.state.done) break;
-      if (out.reports.some(r => r.stalled)) break;
+      const out = await api(gpath("/tick?steps=20"), {method: "POST"});
+      render(out.state); updateMini(activeGroup, out.state);
+      if (out.state.done || out.reports.some(r => r.stalled)) break;
     }
   } catch (e) { showErr(e); }
 };
@@ -403,21 +489,52 @@ $("btnSubmit").onclick = async () => {
   const fid = $("fid").value.trim();
   if (fid) payload.frame_id = fid;
   try {
-    await api("/api/submit", {
+    await api(gpath("/submit"), {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
     });
     $("fbody").value = ""; $("fid").value = "";
-    await refresh();
+    await refreshGroup(activeGroup);
   } catch (e) { showErr(e); }
 };
 
 $("btnStep").onclick = async () => {
   clearErr();
+  tickPending = true;
+  const armed = lastState[activeGroup] && lastState[activeGroup].holding_armed;
+  if (armed) $("err").innerHTML = `<span class="hold"><span class="spin"></span>扣包中：单步请求挂起，等待「放行实发」或重置…</span>`;
   try {
-    const out = await api("/api/tick?steps=1", {method: "POST"});
-    render(out.state);
-    if (out.reports[0] && out.reports[0].stalled) showErr(new Error("本拍没有任何帧前进，请检查状态"));
+    const out = await api(gpath("/tick?steps=1"), {method: "POST"});
+    render(out.state); updateMini(activeGroup, out.state);
+    if (out.aborted && out.aborted.length) {
+      $("err").innerHTML = `<span class="kv">本拍因组重置作废（数据报未发出）：${esc(out.aborted.join("; "))}</span>`;
+    } else if (out.reports[0] && out.reports[0].stalled) {
+      showErr(new Error("本拍没有任何帧前进，请检查状态"));
+    }
+  } catch (e) { showErr(e); }
+  finally { tickPending = false; await refreshGroup(activeGroup); }
+};
+
+$("btnHold").onclick = async () => {
+  clearErr();
+  try {
+    await api(gpath("/hold"), {method: "POST"});
+    await refreshGroup(activeGroup);
+  } catch (e) { showErr(e); }
+};
+
+$("btnRelease").onclick = async () => {
+  clearErr();
+  try {
+    const out = await api(gpath("/release"), {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({}),
+    });
+    render(out.state); updateMini(activeGroup, out.state);
+    const r = out.record;
+    $("err").innerHTML = r.status === "stale"
+      ? `<span class="pill bad">旧包已丢弃</span> <span class="kv">${esc(r.note)}</span>`
+      : `<span class="pill ok">已记实收</span> <span class="kv">${esc(r.note)}</span>`;
   } catch (e) { showErr(e); }
 };
 
@@ -426,12 +543,17 @@ $("btnTraceFollow").onclick = () => {
   $("btnTraceFollow").textContent = followTrace ? "跟随最新：开" : "跟随最新：关";
 };
 
-(async function init() {
+async function init() {
   try {
-    const state = await api("/api/state");
-    render(state);
+    const ov = await api("/api/overview");
+    $("sharedPorts").textContent = ov.udp_ports.join(" / ");
+    await refreshGroup(0);
+    await refreshGroup(1);
   } catch (e) { showErr(e); }
-})();
+}
+// Poll both groups every 2.5s so interleaved progress / held states show up.
+setInterval(() => { refreshGroup(0); refreshGroup(1); }, 2500);
+init();
 </script>
 </body>
 </html>

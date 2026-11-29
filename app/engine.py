@@ -3,7 +3,7 @@
 Topology
 --------
 Three switches are wired one-way in a ring: S0 -> S1 -> S2 -> S0.
-``SWITCH_NAMES[i]`` is the name of switch ``i``; switch ``i`` forwards to
+``SWITCHES[i]`` is the name of switch ``i``; switch ``i`` forwards to
 ``(i + 1) % 3``.
 
 Frames
@@ -14,8 +14,16 @@ consumed by the switch that receives its second hop:
     s --(hop 1)--> (s+1)%3 --(hop 2)--> (s+2)%3, where it is delivered.
 
 So a frame is delivered by the *neighbour of its source*, two switches
-downstream.  Each frame carries ``id`` (assigned by the client, unique),
-``seq`` (per-source order), ``body`` text, and ``hops`` (0, 1 or 2).
+downstream.  Each frame carries ``id`` (assigned by the client, unique
+**within one drill group**), ``seq`` (per-source order), ``body`` text, and
+``hops`` (0, 1 or 2).
+
+Two drill groups (``group=0`` / ``group=1``) can run side by side.  They are
+fully independent state machines but share one process-wide :class:`UdpBus`
+and therefore the same three local UDP sockets - one bound socket per
+switch.  Every datagram carries its group id and an *epoch* (incremented on
+each reset), so the receiver can route datagrams to the right group and
+recognise datagrams left over from an earlier session as stale.
 
 Ticks and slots
 ---------------
@@ -69,7 +77,7 @@ import os
 import socket
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 SWITCHES = ("sw-a", "sw-b", "sw-c")
 N_SWITCHES = len(SWITCHES)
@@ -83,6 +91,9 @@ MAX_FRAMES_PER_TICK_PER_EGRESS = 1
 # ticks and keeps the ring free of cyclic waits.
 ADMISSION_WINDOW = 1
 
+# Two drill groups share the bus.
+N_GROUPS = 2
+
 
 class RingError(Exception):
     """Base error for ring operations."""
@@ -90,6 +101,14 @@ class RingError(Exception):
 
 class ValidationError(RingError):
     """Raised for malformed API input."""
+
+
+class SessionReset(RingError):
+    """Raised inside a parked/blocked hop when the group was reset.
+
+    The tick that raised this must be discarded: the datagram was never sent,
+    the engine's state was replaced, and no hop may be recorded.
+    """
 
 
 @dataclass
@@ -179,13 +198,289 @@ class TickReport:
         }
 
 
+class UdpBus:
+    """The three shared local UDP sockets for every drill group.
+
+    The service creates exactly one ``UdpBus``.  It owns one bound datagram
+    socket per switch (three sockets in total) and one receiver thread per
+    socket.  Resetting a group never closes or re-binds a socket.
+
+    Each datagram payload is a JSON object with ``group`` and ``epoch``
+    fields.  Receiver threads dispatch an arriving datagram to:
+
+    * the per-group receive queue when its epoch matches the group's current
+      epoch (a waiting :meth:`exchange` then picks it up synchronously);
+    * a per-group stale list when the epoch is older (the session that sent it
+      has been reset); such datagrams advance nothing.
+
+    Two groups may send to the same destination switch concurrently: each
+    group has its own receive queue and its own synchronisation, so a group
+    waiting on its own datagram never blocks the other group's receiver.
+    """
+
+    def __init__(
+        self,
+        *,
+        host: str | None = None,
+        base_port: int = 0,
+        socket_timeout: float = 0.2,
+    ) -> None:
+        self.host = host or os.environ.get("DRILL_UDP_HOST", "127.0.0.1")
+        self._socket_timeout = socket_timeout
+        self._sockets: list[tuple[socket.socket, int]] = []
+        for i in range(N_SWITCHES):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            requested = 0 if base_port == 0 else base_port + i
+            sock.bind((self.host, requested))
+            sock.settimeout(socket_timeout)
+            self._sockets.append((sock, sock.getsockname()[1]))
+
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        # Current epoch per group; bumped on every reset.
+        self._epochs = [0] * N_GROUPS
+        # One receive queue and one parked waiter per group.
+        self._queues: list[list[dict[str, Any]]] = [
+            [] for _ in range(N_GROUPS)
+        ]
+        self._waiters: list[threading.Event | None] = [None] * N_GROUPS
+        # Stale datagrams per group, keyed by (frame id, hop, from, to).
+        self._stale: list[dict[tuple, dict[str, Any]]] = [
+            {} for _ in range(N_GROUPS)
+        ]
+        self._closed = False
+        self._receivers = [
+            threading.Thread(
+                target=self._receive_loop,
+                args=(i,),
+                name=f"udp-rx-{SWITCHES[i]}",
+                daemon=True,
+            )
+            for i in range(N_SWITCHES)
+        ]
+        for t in self._receivers:
+            t.start()
+
+    # ------------------------------------------------------------------
+    # socket bookkeeping
+    # ------------------------------------------------------------------
+    @property
+    def ports(self) -> list[int]:
+        return [port for _, port in self._sockets]
+
+    def epoch(self, group: int) -> int:
+        with self._lock:
+            return self._epochs[group]
+
+    def bump_epoch(self, group: int) -> int:
+        """Invalidate every datagram of the previous group session.
+
+        The receive queue is dropped and any parked :meth:`exchange` is woken
+        with a :class:`SessionReset`.  Sockets stay open.
+        """
+        with self._cond:
+            self._epochs[group] += 1
+            self._queues[group].clear()
+            waiter = self._waiters[group]
+            if waiter is not None:
+                waiter.set()
+            return self._epochs[group]
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            for waiter in self._waiters:
+                if waiter is not None:
+                    waiter.set()
+        for t in self._receivers:
+            t.join(timeout=1.0)
+        for sock, _ in self._sockets:
+            sock.close()
+        self._sockets.clear()
+
+    # ------------------------------------------------------------------
+    # receiver side
+    # ------------------------------------------------------------------
+    def _dispatch(self, payload: dict[str, Any], src_port: int | None) -> None:
+        group = payload.get("group")
+        if not isinstance(group, int) or not (0 <= group < N_GROUPS):
+            return
+        if src_port is not None:
+            payload["_src_port"] = src_port
+        with self._cond:
+            epoch = payload.get("epoch")
+            if epoch != self._epochs[group]:
+                key = (
+                    payload.get("id"),
+                    payload.get("hop"),
+                    payload.get("from"),
+                    payload.get("to"),
+                )
+                self._stale[group][key] = payload
+                self._cond.notify_all()
+                return
+            self._queues[group].append(payload)
+            waiter = self._waiters[group]
+            if waiter is not None:
+                waiter.set()
+            self._cond.notify_all()
+
+    def _receive_loop(self, switch: int) -> None:
+        sock = self._sockets[switch][0]
+        while True:
+            with self._lock:
+                if self._closed:
+                    return
+            try:
+                data, addr = sock.recvfrom(65535)
+            except (socket.timeout, OSError):
+                continue
+            try:
+                payload = json.loads(data.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if isinstance(payload, dict):
+                self._dispatch(payload, addr[1])
+
+    def take_stale(
+        self, group: int, key: tuple, timeout: float = 2.0
+    ) -> dict[str, Any] | None:
+        """Wait for a stale datagram (old epoch) to be received and log it."""
+        import time
+
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while key not in self._stale[group]:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._cond.wait(timeout=remaining)
+            return self._stale[group].pop(key)
+
+    # ------------------------------------------------------------------
+    # sender side
+    # ------------------------------------------------------------------
+    def _encode(
+        self, group: int, epoch: int, frm: int, to: int, frame: Frame, hop: int
+    ) -> bytes:
+        return json.dumps(
+            {
+                "group": group,
+                "epoch": epoch,
+                "id": frame.id,
+                "source": frame.source,
+                "seq": frame.seq,
+                "body": frame.body,
+                "hop": hop,
+                "from": frm,
+                "to": to,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+    def _match(
+        self,
+        received: dict[str, Any],
+        *,
+        group: int,
+        frame: Frame,
+        hop: int,
+        frm: int,
+        to: int,
+    ) -> None:
+        if (
+            received.get("id") != frame.id
+            or received.get("hop") != hop
+            or received.get("from") != frm
+            or received.get("to") != to
+            or received.get("group") != group
+            or received.get("_src_port") != self.ports[frm]
+        ):
+            raise RuntimeError("UDP receive mismatch")
+
+    def exchange(
+        self, group: int, frm: int, to: int, frame: Frame, hop: int
+    ) -> None:
+        """Send one datagram from switch ``frm`` and synchronously receive it
+        on switch ``to``'s socket.
+
+        Blocks until the matching datagram arrives in this group's receive
+        queue; another group's traffic on the same destination port is
+        delivered to that group's own queue and never interferes.  If the
+        group is reset while waiting, :class:`SessionReset` is raised and no
+        state change should be committed by the caller.
+        """
+        if self._closed:
+            raise RingError("UDP bus is closed")
+        with self._cond:
+            epoch = self._epochs[group]
+            waiter = threading.Event()
+            # A group serialises its own ticks, but guard anyway.
+            self._waiters[group] = waiter
+        tx = self._sockets[frm][0]
+        tx.sendto(
+            self._encode(group, epoch, frm, to, frame, hop),
+            (self.host, self.ports[to]),
+        )
+        try:
+            while True:
+                waiter.wait(timeout=self._socket_timeout)
+                with self._cond:
+                    if self._closed:
+                        raise RingError("UDP bus is closed")
+                    if self._epochs[group] != epoch:
+                        raise SessionReset(
+                            "group reset while waiting for hop"
+                        )
+                    if self._queues[group]:
+                        received = self._queues[group].pop(0)
+                        break
+                    # Woken by a stale/other datagram: keep waiting for ours.
+            with self._cond:
+                self._match(
+                    received,
+                    group=group,
+                    frame=frame,
+                    hop=hop,
+                    frm=frm,
+                    to=to,
+                )
+        finally:
+            with self._cond:
+                if self._waiters[group] is waiter:
+                    self._waiters[group] = None
+
+    def send_held(
+        self, group: int, epoch: int, frm: int, to: int, frame: Frame, hop: int
+    ) -> None:
+        """Release a previously withheld datagram for real.
+
+        Used when the user presses "放行": the datagram now leaves the source
+        switch's own socket.  The receiver routes it via the group/epoch
+        header, so an old-epoch datagram ends up in the stale list instead of
+        advancing any group.
+        """
+        if self._closed:
+            raise RingError("UDP bus is closed")
+        tx = self._sockets[frm][0]
+        tx.sendto(
+            self._encode(group, epoch, frm, to, frame, hop),
+            (self.host, self.ports[to]),
+        )
+
+
 class RingEngine:
     """State machine for the three-switch ring.
 
     All public methods are synchronous and intended to be called while
-    holding :attr:`lock`; :meth:`tick` emits frames over real UDP sockets
+    holding :attr:`lock`; :meth:`tick` emits frames over the shared UDP bus
     before mutating state, so the trace always corresponds to datagrams that
     were actually received by the next switch.
+
+    The engine never owns sockets itself.  With ``udp=False`` it runs as a
+    pure state machine (used by the deterministic engine tests); with
+    ``udp=True`` it talks to the shared :class:`UdpBus`.
     """
 
     def __init__(
@@ -196,6 +491,10 @@ class RingEngine:
         base_port: int = 0,
         udp: bool = True,
         admission_window: int = ADMISSION_WINDOW,
+        bus: UdpBus | None = None,
+        group: int = 0,
+        epoch: int = 0,
+        hold_gate: Any | None = None,
     ) -> None:
         caps = list(queues) if queues is not None else [2, 2, 2]
         if len(caps) != N_SWITCHES:
@@ -207,11 +506,16 @@ class RingEngine:
                 )
         if admission_window < 1:
             raise ValidationError("admission window must be >= 1")
+        if not isinstance(group, int) or not (0 <= group < N_GROUPS):
+            raise ValidationError(f"group must be in [0, {N_GROUPS - 1}]")
         self.caps = caps
         self.admission_window = admission_window
         self.lock = threading.RLock()
         self.udp_enabled = udp
         self.host = host or os.environ.get("DRILL_UDP_HOST", "127.0.0.1")
+        self.group = group
+        self.epoch = epoch
+        self.hold_gate = hold_gate
 
         # egress queue per switch; index 0 is the head (next to be emitted)
         self.queues: list[list[Frame]] = [[] for _ in range(N_SWITCHES)]
@@ -227,31 +531,34 @@ class RingEngine:
         self.history: list[dict[str, Any]] = []
         self._rr = 0  # round-robin start for admission ordering
 
-        self._sockets: list[tuple[socket.socket, int]] = []
+        # Legacy standalone mode (udp=True without a shared bus): this engine
+        # gets its own private bus, i.e. its own three sockets.  The web
+        # service always passes a shared bus instead.
+        self._bus: UdpBus | None = None
+        self._owns_bus = False
         if self.udp_enabled:
-            self._open_sockets(base_port)
+            if bus is not None:
+                self._bus = bus
+            else:
+                self._bus = UdpBus(host=self.host, base_port=base_port)
+                self._owns_bus = True
 
     # ------------------------------------------------------------------
-    # sockets
+    # transport
     # ------------------------------------------------------------------
-    def _open_sockets(self, base_port: int) -> None:
-        for i in range(N_SWITCHES):
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            # base_port=0 means "any free port per switch"
-            requested = 0 if base_port == 0 else base_port + i
-            sock.bind((self.host, requested))
-            sock.settimeout(0.2)
-            self._sockets.append((sock, sock.getsockname()[1]))
-
     @property
     def ports(self) -> list[int]:
-        return [port for _, port in self._sockets]
+        return self._bus.ports if self._bus is not None else []
 
     def close(self) -> None:
-        for sock, _ in self._sockets:
-            sock.close()
-        self._sockets.clear()
+        """Legacy cleanup: only a privately owned bus is closed here.
+
+        Engines attached to the shared service bus must not close it; the
+        service closes it once on shutdown, and group resets keep it alive.
+        """
+        if self._owns_bus and self._bus is not None:
+            self._bus.close()
+        self._bus = None
 
     def _send_hop(
         self, frm: int, to: int, frame: Frame, hop: int | None = None
@@ -262,36 +569,23 @@ class RingEngine:
         2 for the final hop); it defaults to ``frame.hops + 1``.  The datagram
         leaves the *source switch's* own bound socket and is synchronously
         received from the *next switch's* socket.  Only a successful receive
-        (with matching frame id, hop and source port) lets the frame advance,
-        so the trace mirrors what was really received.
+        (with matching frame id, hop, group, epoch and source port) lets the
+        frame advance, so the trace mirrors what was really received.
+
+        When a hold gate is installed and the group is currently "holding",
+        the datagram is withheld before ``sendto`` and this call parks until
+        the user releases it or the group is reset.
         """
-        if not self.udp_enabled:
+        if not self.udp_enabled or self._bus is None:
             return
         hop = frame.hops + 1 if hop is None else hop
-        payload = json.dumps(
-            {
-                "id": frame.id,
-                "source": frame.source,
-                "seq": frame.seq,
-                "body": frame.body,
-                "hop": hop,
-                "from": frm,
-                "to": to,
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
-        tx = self._sockets[frm][0]
-        rx = self._sockets[to][0]
-        tx.sendto(payload, (self.host, self.ports[to]))
-        data, addr = rx.recvfrom(65535)
-        echoed = json.loads(data.decode("utf-8"))
-        if (
-            echoed.get("id") != frame.id
-            or echoed.get("hop") != hop
-            or echoed.get("from") != frm
-            or addr[1] != self.ports[frm]
-        ):
-            raise RuntimeError("UDP receive mismatch")
+        if self.hold_gate is not None:
+            # May block until release, or raise SessionReset on group reset.
+            self.hold_gate.gate_send(
+                self.group, self.epoch, frm, to, frame, hop, self._bus
+            )
+        else:
+            self._bus.exchange(self.group, frm, to, frame, hop)
 
     # ------------------------------------------------------------------
     # submission
@@ -302,8 +596,8 @@ class RingEngine:
         """Append a frame to ``source``'s pending list.
 
         ``frame_id`` is optional; when omitted a unique id is generated.  The
-        frame is *not* in the ring yet; it is admitted at the next tick if
-        the admission policy allows it.
+        frame is *not* in the ring yet; it is admitted at the next tick if the
+        admission policy allows it.
         """
         if not isinstance(source, int) or not (0 <= source < N_SWITCHES):
             raise ValidationError("source must be 0, 1 or 2")
@@ -334,10 +628,19 @@ class RingEngine:
     # tick
     # ------------------------------------------------------------------
     def tick(self) -> TickReport:
-        """Advance the ring by one tick and return what happened."""
+        """Advance the ring by one tick and return what happened.
+
+        The engine lock only guards state mutations.  Every real network hop
+        (which may block while its datagram is withheld) runs **outside** the
+        lock, so snapshot/submit calls stay responsive while a hop is parked.
+        Group-level locking in the service layer still serialises ticks, and
+        the bus epoch is re-checked after each blocking hop: a reset that
+        happened while parked aborts the whole tick before commit.
+        """
         with self.lock:
-            self.tick_no += 1
-            report = TickReport(tick=self.tick_no)
+            tick_no = self.tick_no + 1
+            start_epoch = self.epoch
+            report = TickReport(tick=tick_no)
             events: list[Event] = []
 
             total_slots = sum(self.caps)
@@ -362,7 +665,7 @@ class RingEngine:
                 report.admitted.append(frame.id)
                 events.append(
                     Event(
-                        tick=self.tick_no,
+                        tick=tick_no,
                         kind="admit",
                         frame_id=frame.id,
                         source=frame.source,
@@ -377,9 +680,9 @@ class RingEngine:
 
             # --- plan movements --------------------------------------
             # Delivery is possible for a front frame that already made its
-            # first hop.  Final hops do not need target capacity, so plan
-            # them first and use their departure as capacity credit for
-            # first hops that target the same egress.
+            # first hop.  Final hops do not need target capacity, so plan them
+            # first and use their departure as capacity credit for first hops
+            # that target the same egress.
             delivery_queues: set[int] = set()
             for i in range(N_SWITCHES):
                 if self.queues[i] and self.queues[i][0].hops == HOP_LIMIT - 1:
@@ -399,13 +702,29 @@ class RingEngine:
                     reserved[j] += 1
                     first_plan.append((i, frame))
 
-            # --- execute: deliveries (second hop) --------------------
-            for i in sorted(delivery_queues):
-                frame = self.queues[i][0]
-                j = (i + 1) % N_SWITCHES
-                # A final hop is a real frame crossing a real link; it is
-                # only committed after the datagram is received.
+            # Snapshot the planned hops; the datagrams themselves are sent
+            # outside this lock.  Each plan item says what to send and how to
+            # commit it after a successful receive.
+            delivery_plan = [
+                (i, (i + 1) % N_SWITCHES, self.queues[i][0])
+                for i in sorted(delivery_queues)
+            ]
+            first_plan_items = [(i, (i + 1) % N_SWITCHES, f) for i, f in first_plan]
+
+        # --- network phase (no engine lock held) ----------------------
+        aborted = False
+        for i, j, frame in delivery_plan:
+            try:
+                # A held/reset hop raises SessionReset before any sendto.
                 self._send_hop(i, j, frame, hop=HOP_LIMIT)
+            except SessionReset:
+                aborted = True
+                break
+            with self.lock:
+                if self.epoch != start_epoch or not self.queues[i] \
+                        or self.queues[i][0] is not frame:
+                    aborted = True
+                    break
                 self.queues[i].pop(0)
                 frame.hops = HOP_LIMIT
                 self.delivered.append(frame)
@@ -414,7 +733,7 @@ class RingEngine:
                 report.progressed = True
                 events.append(
                     Event(
-                        tick=self.tick_no,
+                        tick=tick_no,
                         kind="deliver",
                         frame_id=frame.id,
                         source=frame.source,
@@ -426,35 +745,58 @@ class RingEngine:
                     )
                 )
 
-            # --- execute: first hops ---------------------------------
-            for i, frame in first_plan:
-                j = (i + 1) % N_SWITCHES
-                if not self.queues[i] or self.queues[i][0] is not frame:
-                    continue
-                if len(self.queues[j]) >= self.caps[j]:
-                    # Lost the race to a delivery that did not actually
-                    # happen; frame stays put and the reservation is moot.
-                    continue
-                self._send_hop(i, j, frame, hop=1)
-                self.queues[i].pop(0)
-                frame.hops = 1
-                self.queues[j].append(frame)
-                report.progressed = True
-                events.append(
-                    Event(
-                        tick=self.tick_no,
-                        kind="hop",
-                        frame_id=frame.id,
-                        source=frame.source,
-                        seq=frame.seq,
-                        frm=i,
-                        to=j,
-                        hop=1,
-                        body=frame.body,
+        if not aborted:
+            for i, j, frame in first_plan_items:
+                with self.lock:
+                    if self.epoch != start_epoch or not self.queues[i] \
+                            or self.queues[i][0] is not frame:
+                        aborted = True
+                        break
+                    if len(self.queues[j]) >= self.caps[j]:
+                        # Target filled up; frame stays put, reservation moot.
+                        continue
+                try:
+                    self._send_hop(i, j, frame, hop=1)
+                except SessionReset:
+                    aborted = True
+                    break
+                with self.lock:
+                    if self.epoch != start_epoch or not self.queues[i] \
+                            or self.queues[i][0] is not frame:
+                        aborted = True
+                        break
+                    self.queues[i].pop(0)
+                    frame.hops = 1
+                    self.queues[j].append(frame)
+                    report.progressed = True
+                    events.append(
+                        Event(
+                            tick=tick_no,
+                            kind="hop",
+                            frame_id=frame.id,
+                            source=frame.source,
+                            seq=frame.seq,
+                            frm=i,
+                            to=j,
+                            hop=1,
+                            body=frame.body,
+                        )
                     )
-                )
 
-            # --- bookkeeping -----------------------------------------
+        # --- bookkeeping ----------------------------------------------
+        with self.lock:
+            if aborted:
+                # Nothing is committed: the tick number is not burned and no
+                # event is logged.  Admissions performed above are discarded
+                # together with the whole tick (the frames stay pending).
+                for frame_id in report.admitted:
+                    for s in range(N_SWITCHES):
+                        for idx, f in enumerate(self.queues[s]):
+                            if f.id == frame_id:
+                                self.queues[s].pop(idx)
+                                self.pending[s].insert(0, f)
+                                break
+                raise SessionReset("tick aborted by group reset")
             report.events = events
             report.reserved = reserved
             report.occupancy = [len(q) for q in self.queues]
@@ -463,6 +805,7 @@ class RingEngine:
             self.events_log.extend(events)
             if not report.progressed and self.has_work():
                 report.stalled = True
+            self.tick_no = tick_no
             self.report = report
             self.history.append(report.to_dict())
             return report
@@ -501,6 +844,8 @@ class RingEngine:
                     }
                 )
             return {
+                "group": self.group,
+                "epoch": self.epoch,
                 "tick": self.tick_no,
                 "switch_order": list(SWITCHES),
                 "links": [
