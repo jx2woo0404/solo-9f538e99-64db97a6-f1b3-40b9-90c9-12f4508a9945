@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>存储复制环网演练</title>
+<style>
+  :root {
+    --bg: #0f1720;
+    --panel: #17222d;
+    --panel2: #1d2b38;
+    --line: #2e4354;
+    --text: #dce7f0;
+    --muted: #8aa0b2;
+    --accent: #57c7a3;
+    --accent2: #6aa9ff;
+    --warn: #e0a04a;
+    --bad: #e06a6a;
+    --slot: #263a4a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.55 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  header {
+    padding: 18px 24px 12px; border-bottom: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; gap: 16px; align-items: baseline;
+  }
+  header h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 12px; }
+  .tickbox { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--accent2); }
+  .tickbox b { font-size: 22px; }
+  main { padding: 18px 24px 60px; display: grid; gap: 18px; }
+  .grid { display: grid; gap: 18px; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
+  @media (max-width: 1050px) { .grid { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 16px; min-width: 0;
+  }
+  .panel h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; color: #cfe1ef; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  label { color: var(--muted); font-size: 12px; }
+  input, select, button {
+    font: inherit; color: var(--text); background: var(--panel2);
+    border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px;
+  }
+  input[type=number] { width: 54px; }
+  input.body { flex: 1 1 180px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent2); }
+  button.primary { background: #1f5f4c; border-color: #2f7d64; }
+  button.step { background: #24466b; border-color: #35618f; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
+
+  .ringwrap { position: relative; height: 310px; }
+  svg.ring { width: 100%; height: 100%; }
+  .swbox { fill: #1b2a38; stroke: #3b566c; stroke-width: 1.5; rx: 10; }
+  .swbox.active { stroke: var(--accent); }
+  .swlabel { fill: var(--text); font-size: 14px; font-weight: 600; text-anchor: middle; }
+  .swmeta { fill: var(--muted); font-size: 11px; text-anchor: middle; }
+  .linkline { stroke: #3b566c; stroke-width: 2; fill: none; }
+  .arrowhead { fill: #3b566c; }
+  .slotrow { display: flex; gap: 4px; justify-content: center; margin-top: 4px; }
+  .slot {
+    width: 15px; height: 15px; border-radius: 3px; background: var(--slot);
+    border: 1px solid #35506a; position: relative;
+  }
+  .slot.hop1 { background: var(--warn); border-color: #f0bd74; }
+  .slot.hop0 { background: var(--accent2); border-color: #8fc1ff; }
+  .slot.reserved { box-shadow: 0 0 0 2px #d9e8ff inset; }
+
+  .swcard { display: grid; gap: 8px; }
+  .swcard .name { font-weight: 600; }
+  .bar { height: 8px; border-radius: 4px; background: #233241; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--accent2); }
+  .qframe {
+    display: inline-block; margin: 2px 3px 2px 0; padding: 2px 7px; border-radius: 10px;
+    font-size: 12px; border: 1px solid #3c5a72; background: #203343;
+  }
+  .qframe.hop1 { border-color: #a97a33; background: #3a2f1c; color: #f2cd8f; }
+  .qframe.reserved { outline: 2px solid #7fa9d6; }
+  .pend { color: var(--warn); font-variant-numeric: tabular-nums; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 5px 7px; border-bottom: 1px solid #243747; }
+  th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
+  tr.k-deliver td.kind { color: var(--accent); }
+  tr.k-hop td.kind { color: var(--accent2); }
+  tr.k-admit td.kind { color: var(--muted); }
+  .scroll { max-height: 360px; overflow: auto; }
+  .pill {
+    display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 11.5px;
+    border: 1px solid var(--line); color: var(--muted);
+  }
+  .pill.ok { color: #8fe0c2; border-color: #2f7d64; }
+  .pill.warn { color: #f0c684; border-color: #8a6325; }
+  .pill.bad { color: #f2a1a1; border-color: #8a3a3a; }
+  .kv { color: var(--muted); font-size: 12px; }
+  .kv b { color: var(--text); font-weight: 600; }
+  .delivered-list span { display: inline-block; margin: 2px 6px 2px 0; }
+  .err { color: var(--bad); min-height: 18px; font-size: 12.5px; }
+  .flexbetween { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .legend { display: flex; gap: 14px; color: var(--muted); font-size: 11.5px; margin-top: 6px; flex-wrap: wrap; }
+  .dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; margin-right: 4px; }
+  code { color: #b9d7ea; }
+</style>
+</head>
+<body>
+<header>
+  <h1>存储复制环网演练</h1>
+  <span class="sub">sw-a → sw-b → sw-c → sw-a ・ 每帧两跳 ・ 本地 UDP 实发</span>
+  <div class="tickbox">拍 <b id="tick">0</b> <span id="statusPill" class="pill">未开始</span></div>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="row">
+      <span class="kv">队列位：</span>
+      <label>sw-a <input id="cap0" type="number" min="1" max="4" value="2"></label>
+      <label>sw-b <input id="cap1" type="number" min="1" max="4" value="2"></label>
+      <label>sw-c <input id="cap2" type="number" min="1" max="4" value="2"></label>
+      <button id="btnReset">初始化 / 重装样例</button>
+      <button id="btnSample" class="primary">跑内置样例（每台 3 帧）</button>
+      <button id="btnDrain">连续推进到收齐</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>源端
+        <select id="src">
+          <option value="0">sw-a</option>
+          <option value="1">sw-b</option>
+          <option value="2">sw-c</option>
+        </select>
+      </label>
+      <input id="fid" placeholder="帧编号（可留空自动生成）" style="width:200px">
+      <input id="fbody" class="body" placeholder="帧正文">
+      <button id="btnSubmit">提交帧</button>
+      <button id="btnStep" class="step">单步推进一拍</button>
+    </div>
+    <div id="err" class="err"></div>
+    <div class="hint">
+      规则：每个出口每拍最多发一帧，一帧每拍最多走一跳，下一跳实收后才前进；已占与已预留的队列位都计入上限；
+      有帧待送时每拍必有帧前进。每个源端在环内最多 1 帧，且仅在本口队列为空时接纳。</div>
+  </section>
+
+  <div class="grid">
+    <section class="panel">
+      <div class="flexbetween">
+        <h2>环网与出口队列</h2>
+        <span class="pill" id="samplePill">样例：未运行</span>
+      </div>
+      <div class="ringwrap">
+        <svg class="ring" viewBox="0 0 620 300" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path class="arrowhead" d="M 0 0 L 10 5 L 0 10 z"></path>
+            </marker>
+          </defs>
+          <path class="linkline" d="M 148 92 C 230 38, 390 38, 472 92" marker-end="url(#ah)"></path>
+          <path class="linkline" d="M 500 150 C 500 232, 390 262, 310 262" marker-end="url(#ah)"></path>
+          <path class="linkline" d="M 120 150 C 120 232, 230 262, 310 262" marker-end="url(#ah)"></path>
+          <!-- three switch cards -->
+          <g id="swg0">
+            <rect class="swbox" x="40" y="60" width="160" height="78" rx="10"></rect>
+            <text class="swlabel" x="120" y="86">sw-a（源 0）</text>
+            <text class="swmeta" id="swmeta0" x="120" y="105">0 / 2</text>
+            <text class="swmeta" id="swpend0" x="120" y="122">待发 0</text>
+          </g>
+          <g id="swg1">
+            <rect class="swbox" x="420" y="60" width="160" height="78" rx="10"></rect>
+            <text class="swlabel" x="500" y="86">sw-b（源 1）</text>
+            <text class="swmeta" id="swmeta1" x="500" y="105">0 / 2</text>
+            <text class="swmeta" id="swpend1" x="500" y="122">待发 0</text>
+          </g>
+          <g id="swg2">
+            <rect class="swbox" x="230" y="224" width="160" height="78" rx="10"></rect>
+            <text class="swlabel" x="310" y="250">sw-c（源 2）</text>
+            <text class="swmeta" id="swmeta2" x="310" y="269">0 / 2</text>
+            <text class="swmeta" id="swpend2" x="310" y="286">待发 0</text>
+          </g>
+        </svg>
+      </div>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--accent2)"></i>hop 0（待走第一跳）</span>
+        <span><i class="dot" style="background:var(--warn)"></i>hop 1（待走第二跳并交付）</span>
+        <span><i class="dot" style="background:#d9e8ff"></i>本拍已预留</span>
+      </div>
+      <div id="queueCards" class="swcard" style="margin-top:12px"></div>
+    </section>
+
+    <section class="panel">
+      <h2>本拍事件（实收轨迹）</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>拍</th><th>动作</th><th>帧</th><th>源</th><th>从 → 到</th><th>跳</th><th>正文</th></tr></thead>
+          <tbody id="tickEvents"></tbody>
+        </table>
+      </div>
+      <div class="hint">只显示最近一拍；下方「逐帧全轨迹」保留全部历史。</div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="panel">
+      <div class="flexbetween">
+        <h2>逐帧全轨迹</h2>
+        <div class="row">
+          <span class="pill" id="tracePill">0 条</span>
+          <button id="btnTraceFollow">跟随最新</button>
+        </div>
+      </div>
+      <div class="scroll" style="max-height:420px">
+        <table>
+          <thead><tr><th>拍</th><th>动作</th><th>帧</th><th>源</th><th>从 → 到</th><th>跳</th><th>正文</th></tr></thead>
+          <tbody id="traceBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>交付与校验</h2>
+      <div class="row" style="margin-bottom:10px">
+        <span class="kv">已交付 <b id="delivCount">0</b> / 已提交 <b id="subCount">0</b></span>
+        <span class="kv">顺序违例 <b id="violCount">0</b></span>
+        <span class="kv">UDP 端口 <b id="ports">-</b></span>
+      </div>
+      <div class="delivered-list" id="deliveredList"></div>
+      <div class="hint" style="margin-top:10px">交付端是源端下游第二个交换机：sw-a 的帧由 sw-c 交付，sw-b 的帧由 sw-a 交付，sw-c 的帧由 sw-b 交付。</div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let followTrace = true;
+let lastState = null;
+
+const SRC = ["sw-a", "sw-b", "sw-c"];
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || res.statusText);
+  return data;
+}
+
+function clearErr() { $("err").textContent = ""; }
+function showErr(e) { $("err").textContent = String(e.message || e); }
+
+function kindLabel(k) {
+  return {admit: "接纳入队", hop: "第一跳实收", deliver: "第二跳交付"}[k] || k;
+}
+
+function renderEventRows(events) {
+  return events.map(e => `
+    <tr class="k-${e.kind}">
+      <td>${e.tick}</td>
+      <td class="kind">${kindLabel(e.kind)}</td>
+      <td><code>${esc(e.frame_id)}</code></td>
+      <td>S${e.source} ${esc(e.source_name)}</td>
+      <td>${esc(e.from_name)} → ${esc(e.to_name)}</td>
+      <td>${e.hop === 0 ? "—" : e.hop}</td>
+      <td>${esc(e.body)}</td>
+    </tr>`).join("");
+}
+
+function render(state) {
+  lastState = state;
+  $("tick").textContent = state.tick;
+  const done = state.done;
+  const st = $("statusPill");
+  st.className = "pill " + (done ? (state.delivered_count ? "ok" : "") : "warn");
+  st.textContent = done ? (state.delivered_count ? "已收齐" : "空闲") : "进行中";
+
+  $("samplePill").textContent = `队列位 ${state.queues.map(q => q.capacity).join("/")}`;
+  $("samplePill").className = "pill";
+
+  state.queues.forEach((q, i) => {
+    const used = q.used, cap = q.capacity;
+    const meta = $("swmeta" + i), pend = $("swpend" + i), g = $("swg" + i);
+    if (!meta) return;
+    const last = state.last_report;
+    const res = last ? (last.reserved || [])[i] || 0 : 0;
+    meta.textContent = `已占 ${used} / ${cap}${res ? ` ・ 预留 +${res}` : ""}`;
+    const p = state.pending[i];
+    pend.textContent = `源端待发 ${p.count}`;
+    g.querySelector(".swbox").classList.toggle("active", !done && used > 0);
+  });
+
+    const cards = state.queues.map((q, i) => {
+    const last = state.last_report;
+    const res = last ? (last.reserved || [])[i] || 0 : 0;
+    const frames = q.frames.map((f, idx) => {
+      const h = f.hops === 1 ? "hop1" : "hop0";
+      const reservedThisTick = idx === 0 && res > 0 && f.hops === 0;
+      return `<span class="qframe ${h}${reservedThisTick ? " reserved" : ""}" title="seq ${f.seq}">${esc(f.id)} <small>S${f.source}·h${f.hops}</small></span>`;
+    }).join("") || `<span class="kv">（空）</span>`;
+    const pct = q.capacity ? Math.round(q.used / q.capacity * 100) : 0;
+    return `
+      <div class="panel" style="background:var(--panel2);padding:10px 12px">
+        <div class="flexbetween">
+          <span class="name">${esc(q.switch)} 出口</span>
+          <span class="kv">已占 ${q.used}/${q.capacity}${res ? ` · 本拍预留 ${res}` : ""}</span>
+        </div>
+        <div class="bar" style="margin:6px 0"><i style="width:${pct}%"></i></div>
+        <div>${frames}</div>
+        <div class="kv" style="margin-top:4px">源端待发：<span class="pend">${state.pending[i].count}</span> 帧
+          ${state.pending[i].frames.length ? "（" + state.pending[i].frames.map(f => esc(f.id)).join(", ") + "）" : ""}</div>
+      </div>`;
+  }).join("");
+  $("queueCards").innerHTML = cards;
+
+  const last = state.last_report;
+  $("tickEvents").innerHTML = last ? renderEventRows(last.events) : `<tr><td colspan="7" class="kv">尚未推进</td></tr>`;
+
+  $("delivCount").textContent = state.delivered_count;
+  $("subCount").textContent = state.submitted_count;
+  $("violCount").textContent = (state.order_violations || []).length;
+  $("ports").textContent = (state.udp_ports || []).join(", ") || "未启用";
+
+  const trace = state.frame_trace || [];
+  $("traceBody").innerHTML = trace.length ? renderEventRows(trace)
+    : `<tr><td colspan="7" class="kv">暂无事件</td></tr>`;
+  $("tracePill").textContent = trace.length + " 条";
+  if (followTrace) {
+    const sc = $("traceBody").closest(".scroll");
+    sc.scrollTop = sc.scrollHeight;
+  }
+
+  $("deliveredList").innerHTML = state.delivered.map(f =>
+    `<span class="qframe">${esc(f.id)} <small>${esc(f.source_name)}</small></span>`
+  ).join("") || `<span class="kv">尚未交付</span>`;
+
+  $("btnStep").disabled = done && state.submitted_count > 0;
+  $("btnDrain").disabled = done;
+}
+
+async function refresh() {
+  try {
+    const state = await api("/api/state");
+    render(state);
+  } catch (e) { showErr(e); }
+}
+
+function caps() {
+  return [0, 1, 2].map(i => {
+    const v = parseInt($("cap" + i).value, 10);
+    if (!(v >= 1 && v <= 4)) throw new Error("队列位必须是 1..4");
+    return v;
+  });
+}
+
+$("btnReset").onclick = async () => {
+  clearErr();
+  try {
+    const state = await api("/api/reset", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({queues: caps(), sample: true}),
+    });
+    render(state);
+  } catch (e) { showErr(e); }
+};
+
+$("btnSample").onclick = async () => {
+  clearErr();
+  try {
+    const out = await api("/api/run-sample?max_ticks=8", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({}),
+    });
+    render(out.state);
+    const st = $("statusPill");
+    st.className = "pill " + (out.within_8_ticks ? "ok" : "bad");
+    st.textContent = out.within_8_ticks
+      ? `样例 ${out.ticks_used} 拍收齐 9/9`
+      : `样例未在 8 拍内收齐（${out.delivered}/9）`;
+  } catch (e) { showErr(e); }
+};
+
+$("btnDrain").onclick = async () => {
+  clearErr();
+  try {
+    let guard = 0;
+    while (guard++ < 30) {
+      const out = await api("/api/tick?steps=20", {method: "POST"});
+      render(out.state);
+      if (out.state.done) break;
+      if (out.reports.some(r => r.stalled)) break;
+    }
+  } catch (e) { showErr(e); }
+};
+
+$("btnSubmit").onclick = async () => {
+  clearErr();
+  const body = $("fbody").value.trim();
+  if (!body) return showErr(new Error("正文不能为空"));
+  const payload = {source: parseInt($("src").value, 10), body};
+  const fid = $("fid").value.trim();
+  if (fid) payload.frame_id = fid;
+  try {
+    await api("/api/submit", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload),
+    });
+    $("fbody").value = ""; $("fid").value = "";
+    await refresh();
+  } catch (e) { showErr(e); }
+};
+
+$("btnStep").onclick = async () => {
+  clearErr();
+  try {
+    const out = await api("/api/tick?steps=1", {method: "POST"});
+    render(out.state);
+    if (out.reports[0] && out.reports[0].stalled) showErr(new Error("本拍没有任何帧前进，请检查状态"));
+  } catch (e) { showErr(e); }
+};
+
+$("btnTraceFollow").onclick = () => {
+  followTrace = !followTrace;
+  $("btnTraceFollow").textContent = followTrace ? "跟随最新：开" : "跟随最新：关";
+};
+
+(async function init() {
+  try {
+    const state = await api("/api/state");
+    render(state);
+  } catch (e) { showErr(e); }
+})();
+</script>
+</body>
+</html>
